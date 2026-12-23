@@ -63,6 +63,25 @@ def valid_ids(ids):
     return isinstance(ids, list) and all(type(i) is int and i >= 0 for i in ids)
 
 
+def decode_ids(tokenizer, ids):
+    """Best-effort text for logging; never let diagnostics fail the run."""
+    if not valid_ids(ids):
+        return None
+    try:
+        return tokenizer.decode(ids, clean_up_tokenization_spaces=False)
+    except Exception:
+        return None
+
+
+def add_content_details(check, tokenizer, expected_prompt, trace, previous):
+    check["expected_prompt_content"] = decode_ids(tokenizer, expected_prompt)
+    check["prompt_content"] = decode_ids(tokenizer, trace.prompt)
+    check["generation_content"] = decode_ids(tokenizer, trace.generated)
+    if previous is not None:
+        check["history_content"] = decode_ids(tokenizer, previous)
+    return check
+
+
 class TokenTrace:
     """Accumulate one vLLM response, including the initial and final SSE chunks."""
 
@@ -339,12 +358,16 @@ def verify_token_data(path, stats, mode, output_len):
                     "Token check FAILED session=%s turn=%d "
                     "input expected=%s actual_usage=%s actual_prompt_ids=%s "
                     "output expected=%s actual_usage=%s actual_generated_ids=%s "
-                    "history %s issues=%s",
+                    "history %s issues=%s "
+                    "expected_input_content=%s actual_input_content=%s "
+                    "actual_output_content=%s history_content=%s",
                     uid, turn + 1,
                     check.get("expected_prompt_tokens"), check.get("prompt_tokens"),
                     check.get("prompt_token_ids"), check.get("expected_completion_tokens"),
                     check.get("completion_tokens"), check.get("generated_token_ids"),
-                    history_text, issues)
+                    history_text, issues,
+                    check.get("expected_prompt_content"), check.get("prompt_content"),
+                    check.get("generation_content"), check.get("history_content"))
         bucket = summary.setdefault(turn, {key: [] for key in (
             "expected_prompt_tokens", "prompt_tokens", "prompt_token_ids",
             "expected_completion_tokens", "completion_tokens", "generated_token_ids",

@@ -137,6 +137,10 @@ class StrictTokensTests(unittest.TestCase):
                                     prompt_token_ids=prompt, expected_completion_tokens=2,
                                     completion_tokens=completion, generated_token_ids=completion,
                                     history_tokens=history, matched_tokens=matched,
+                                    expected_prompt_content=f"expected-input-{turn}",
+                                    prompt_content=f"actual-input-{turn}",
+                                    generation_content=f"actual-output-{turn}",
+                                    history_content=(f"history-{turn}" if history is not None else None),
                                     errors=[] if errors is None else errors)})
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -170,6 +174,9 @@ class StrictTokensTests(unittest.TestCase):
                 self.assertIn(f"Token check {statuses[0]} turn=1", output)
                 self.assertIn(f"Token check {statuses[1]} turn=2", output)
                 self.assertIn("failed=1/1", output)
+                self.assertIn("actual_input_content=actual-input-", output)
+                self.assertIn("expected_input_content=expected-input-", output)
+                self.assertIn("actual_output_content=", output)
                 self.assertIn("不影响测试结果", logs.output[-1])
             with self.assertLogs(level="WARNING") as logs:
                 check([row("a", 0, 8, 2, None, None)])
@@ -286,6 +293,9 @@ class ChatAdapterTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(check["expected_completion_tokens"], 2)
                 self.assertEqual(check["completion_tokens"], 2)
                 self.assertEqual(check["generated_token_ids"], 2)
+                self.assertEqual(check["prompt_content"], tok.decode(sent[-1], False))
+                self.assertEqual(check["expected_prompt_content"], tok.decode(sent[-1], False))
+                self.assertEqual(check["generation_content"], "ok")
                 if turn:
                     self.assertEqual(check["history_tokens"], len(sent[turn - 1]) + 2)
                     self.assertEqual(check["matched_tokens"], len(sent[turn - 1]) + 2)
@@ -331,8 +341,12 @@ class ChatAdapterTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(check["prompt_tokens"], len(sent[-1]))
                 self.assertEqual(check["prompt_token_ids"], len(sent[-1]))
                 self.assertEqual(check["generated_token_ids"], 2)
+                self.assertEqual(check["prompt_content"], tok.decode(sent[-1], False))
+                self.assertEqual(check["expected_prompt_content"], tok.decode(sent[-1], False))
+                self.assertEqual(check["generation_content"], "ok")
                 if turn:
-                    self.assertEqual(check["matched_tokens"], len(sent[0]) + 2)
+                    self.assertEqual(check["history_tokens"], len(sent[0]) + 2)
+                    self.assertEqual(check["history_content"], tok.decode(sent[0] + [111, 107], False))
                     self.assertEqual(check["history_tokens"], len(sent[0]) + 2)
                 else:
                     self.assertIsNone(check["history_tokens"])

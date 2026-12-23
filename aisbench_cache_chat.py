@@ -5,7 +5,8 @@ from contextvars import ContextVar
 from ais_bench.benchmark.models import VLLMCustomAPIChat
 from transformers import AutoTokenizer
 
-from strict_tokens import TokenTrace, fit_prompt, prompt_target, render_prompt_ids
+from strict_tokens import (TokenTrace, add_content_details, fit_prompt,
+                           prompt_target, render_prompt_ids)
 
 
 # MultiTurnGenInferencer runs all turns of one conversation in one async task.
@@ -81,8 +82,10 @@ class StrictTokenChat(CacheUsageChat):
                     delattr(output, attr)
             if not isinstance(expected, list) or type(expected_len) is not int:
                 raise RuntimeError("Token validation did not capture the rendered prompt")
-            output.extra_perf_data["token_check"] = trace.check_tokens(
-                expected, expected_len, previous if self.validate_history else None)
+            history = previous if self.validate_history else None
+            output.extra_perf_data["token_check"] = add_content_details(
+                trace.check_tokens(expected, expected_len, history),
+                self.tokenizer, expected, trace, history)
         history_ids = trace.prompt + trace.generated if trace.prompt and trace.generated else []
         _history.set((output.uuid, output.turn_id, output.input, history_ids))
         return result
@@ -135,10 +138,12 @@ class ValidateTokenChat(CacheUsageChat):
                 delattr(output, attr)
         if not isinstance(expected, list) or type(expected_len) is not int:
             raise RuntimeError("Token validation did not capture the rendered prompt")
-        check = trace.check_tokens(expected, expected_len, previous if self.validate_history else None)
+        history = previous if self.validate_history else None
+        check = trace.check_tokens(expected, expected_len, history)
         if history_error:
             check["errors"].append(history_error)
-        output.extra_perf_data["token_check"] = check
+        output.extra_perf_data["token_check"] = add_content_details(
+            check, self.tokenizer, expected, trace, history)
         history_ids = trace.prompt + trace.generated if trace.prompt and trace.generated else []
         if self.validate_history:
             _validate_history.set((output.uuid, output.turn_id, history_ids))

@@ -191,7 +191,7 @@ python3 aisbench_test.py --dataset_type multiturn --data_num 2 --turns 3 \
 - `every` 模式还核对当前轮输入前缀是否以「上一轮服务端输入 ID + 上一轮生成 ID」开头，报告 `matched/expected` 历史匹配数、首个差异位置（从 0 开始）、位于上一轮输入还是生成回答的偏移量，以及期望/实际 token ID。
 - 支持 `every`、`every_with_gt` 和 `last`。服务及代理需支持 `return_token_ids` 并透传 `usage`、`prompt_token_ids` 和 `choices[0].token_ids`。
 - 缺少原始 ID、usage 与 ID 数量不符、本地渲染与服务端输入不一致、历史前缀不一致或请求缺失时，只输出日志信息，不影响测试结果和结果 CSV；校验模式每个请求只尝试一次。
-- 控制台和日志搜索 `Token check PASS/FAIL`，按轮展示状态、失败数、输入/输出预期与实际 token 数及 token ID 数、历史 `matched/expected`；不一致时逐条输出 `Token check FAILED`，包含每项预期/实际值、历史期望/记录/匹配值及具体问题列表；逐请求结果见 `mtbench_details.jsonl` 中的 `extra_perf_data.token_check`。
+- 控制台和日志搜索 `Token check PASS/FAIL`，按轮展示状态、失败数、输入/输出预期与实际 token 数及 token ID 数、历史 `matched/expected`；不一致时逐条输出 `Token check FAILED`，包含每项预期/实际值、历史期望/记录/匹配值、具体问题列表，以及解码后的 `expected_input_content`、`actual_input_content`、`actual_output_content`、`history_content` 文本内容；逐请求结果见 `mtbench_details.jsonl` 中的 `extra_perf_data.token_check`，其中同样保存这些内容字段。
 - 文本回填历史后，聊天模板边界处分词可能变化，导致历史前缀检查报告不匹配；该检查仅用于调试观察，不会让测试失败。
 - 可与 `--strict_token_length` 同时使用：严格模式继续控制完整输入长度并在不一致时失败退出，同时额外记录 `token_check` 并打印本节的逐轮详细校验信息；此时仅支持 `every` 模式。
 
