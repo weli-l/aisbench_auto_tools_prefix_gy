@@ -82,8 +82,6 @@ def validate_multiturn_args(args, parser):
         args.dataset_type = "multiturn"
     if args.test_accuracy:
         parser.error("多轮对话仅支持性能测试，不能使用 --test_accuracy")
-    if args.strict_token_length and args.validate_tokens:
-        parser.error("--strict_token_length 已包含严格 token 校验，不能与 --validate_tokens 同时使用")
     if args.strict_token_length:
         if args.infer_mode not in (None, "every"):
             parser.error("--strict_token_length 需要 every 模式，使用上一轮真实回答校验历史")
@@ -300,13 +298,6 @@ def run_multiturn_phase(args, root, dataset, stats, repeat_rate, warmup=False):
         summary = turn_cache_summary(folders, model["abbr"], stats["infer_mode"])
         print(summary)
         append_cache_log(summary)
-    if strict:
-        for repeat, folder in enumerate(folders, 1):
-            if not folder or folder in folders[:repeat - 1]:
-                raise RuntimeError(f"第 {repeat} 次测试缺少独立的 AISBench 输出目录，无法校验")
-            details = Path(folder) / "performances" / model["abbr"] / "mtbench_details.jsonl"
-            verify_run(details, stats, args.input_len, args.turn_input_len, args.output_len)
-        stats = dict(stats, strict_token_length=True)
     if validate:
         for repeat, folder in enumerate(folders, 1):
             if not folder or folder in folders[:repeat - 1]:
@@ -318,6 +309,13 @@ def run_multiturn_phase(args, root, dataset, stats, repeat_rate, warmup=False):
             except Exception as error:
                 logging.warning("Token 校验异常，跳过（仅用于调试，不影响测试结果）: %s", error)
         stats = dict(stats, validate_tokens=True)
+    if strict:
+        for repeat, folder in enumerate(folders, 1):
+            if not folder or folder in folders[:repeat - 1]:
+                raise RuntimeError(f"第 {repeat} 次测试缺少独立的 AISBench 输出目录，无法校验")
+            details = Path(folder) / "performances" / model["abbr"] / "mtbench_details.jsonl"
+            verify_run(details, stats, args.input_len, args.turn_input_len, args.output_len)
+        stats = dict(stats, strict_token_length=True)
     save_result(rate, args.npu_num, repeat_rate, dialogue_stats=stats, log_offset=offset)
 
 

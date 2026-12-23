@@ -45,7 +45,11 @@ class StrictTokensTests(unittest.TestCase):
                         "--dataset_type multiturn --validate_tokens --infer_mode every_with_gt"):
             with self.subTest(options=options):
                 self.assertTrue(parse_arguments(options.split()).validate_tokens)
-        for options in ("--validate_tokens", "--turns 2 --validate_tokens --strict_token_length"):
+        combined = parse_arguments("--turns 2 --validate_tokens --strict_token_length".split())
+        self.assertTrue(combined.validate_tokens)
+        self.assertTrue(combined.strict_token_length)
+        self.assertEqual(combined.infer_mode, "every")
+        for options in ("--validate_tokens",):
             with self.subTest(options=options), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
                 parse_arguments(options.split())
 
@@ -239,6 +243,56 @@ class ChatAdapterTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(chat, "text_infer", side_effect=respond), \
                 patch("aisbench_cache_chat.asyncio.to_thread", render_inline):
             await asyncio.gather(conversation("a"), conversation("b"))
+
+    async def test_strict_chat_records_token_check_when_combined(self):
+        from ais_bench.benchmark.models.output import RequestOutput
+        from aisbench_cache_chat import StrictTokenChat
+
+        tok = Tokenizer()
+        with patch("aisbench_cache_chat.AutoTokenizer.from_pretrained", return_value=tok):
+            chat = StrictTokenChat(strict_lengths=[64, 32], validate_tokens=True,
+                                   validate_history=True, path="mock", model="mock",
+                                   generation_kwargs={}, retry=1)
+        sent = []
+
+        async def respond(body, output):
+            self.assertTrue(body["return_token_ids"])
+            ids = tok.apply_chat_template(body["messages"], True, True)["input_ids"]
+            sent.append(ids)
+            await chat.parse_text_response({
+                "prompt_token_ids": ids,
+                "choices": [{"message": {"content": "ok"}, "token_ids": [111, 107]}],
+                "usage": {"prompt_tokens": len(ids), "completion_tokens": 2},
+            }, output)
+            output.success = True
+
+        async def render_inline(render, *args):
+            return render(*args)
+
+        history = [dict(role="HUMAN", prompt="a" * 64)]
+        with patch.object(chat, "text_infer", side_effect=respond), \
+                patch("aisbench_cache_chat.asyncio.to_thread", render_inline):
+            for turn in range(3):
+                output = RequestOutput(True)
+                output.uuid, output.turn_id = "a", turn
+                await chat.generate(history, 2, output, session=object())
+                strict = output.extra_perf_data["strict_tokens"]
+                check = output.extra_perf_data["token_check"]
+                self.assertEqual(strict["errors"], [])
+                self.assertEqual(check["errors"], [])
+                self.assertEqual(check["expected_prompt_tokens"], len(sent[-1]))
+                self.assertEqual(check["prompt_tokens"], len(sent[-1]))
+                self.assertEqual(check["prompt_token_ids"], len(sent[-1]))
+                self.assertEqual(check["expected_completion_tokens"], 2)
+                self.assertEqual(check["completion_tokens"], 2)
+                self.assertEqual(check["generated_token_ids"], 2)
+                if turn:
+                    self.assertEqual(check["history_tokens"], len(sent[turn - 1]) + 2)
+                    self.assertEqual(check["matched_tokens"], len(sent[turn - 1]) + 2)
+                else:
+                    self.assertIsNone(check["history_tokens"])
+                history.extend([dict(role="BOT", prompt=output.content),
+                                dict(role="HUMAN", prompt="b" * 32)])
 
     async def test_validate_chat_records_expected_tokens_and_history(self):
         from ais_bench.benchmark.models.output import RequestOutput

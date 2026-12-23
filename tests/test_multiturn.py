@@ -237,6 +237,46 @@ class MultiturnTests(unittest.TestCase):
         self.assertEqual([c.args[1:] for c in verify.call_args_list],
                          [(stats, "every", 1500)] * 2)
 
+    def test_combined_strict_and_validate_use_one_adapter_and_both_checkers(self):
+        args = wrapper.parse_arguments(
+            "--turns 2 --strict_token_length --validate_tokens --no_prefix_metrics --repeat 2".split())
+        commands = []
+
+        def capture(command):
+            commands.append(command)
+            root = Path(command[command.index("--config-dir") + 1])
+            model = (root / "models/mt_chat.py").read_text()
+            self.assertIn("StrictTokenChat", model)
+            self.assertIn("'strict_lengths'", model)
+            self.assertIn("'validate_tokens': True", model)
+            self.assertIn("'validate_history': True", model)
+            return f"folder{len(commands)}"
+
+        stats = {"infer_mode": "every", "sessions": 1, "turns": 2, "expected_requests": 2}
+        details_paths = [
+            Path("folder1/performances/vllm-multiturn-stream/mtbench_details.jsonl"),
+            Path("folder2/performances/vllm-multiturn-stream/mtbench_details.jsonl"),
+        ]
+        with patch.object(wrapper, "run_logged", side_effect=capture), \
+                patch.object(wrapper, "verify_token_data") as validate, \
+                patch.object(wrapper, "verify_run") as strict, \
+                patch.object(wrapper, "save_result") as save, \
+                patch.object(wrapper.os.path, "getsize", return_value=0):
+            wrapper.run_multiturn_phase(args, self.root, self.path, stats, 0)
+        self.assertEqual(len(commands), 2)
+        self.assertEqual(validate.call_count, 2)
+        self.assertEqual(strict.call_count, 2)
+        self.assertEqual([c.args[0] for c in validate.call_args_list], details_paths)
+        self.assertEqual([c.args[0] for c in strict.call_args_list], details_paths)
+        self.assertEqual([c.args[1:] for c in validate.call_args_list],
+                         [(stats, "every", args.output_len)] * 2)
+        self.assertEqual([c.args[1:] for c in strict.call_args_list],
+                         [(dict(stats, validate_tokens=True), args.input_len,
+                           args.turn_input_len, args.output_len)] * 2)
+        save.assert_called_once()
+        self.assertEqual(save.call_args.kwargs["dialogue_stats"],
+                         dict(stats, validate_tokens=True, strict_token_length=True))
+
     def test_last_turn_uses_full_template_once(self):
         multiturn.write_configs(self.root, self.path, "last", {})
         config = (self.root / "datasets/mt_dialogues.py").read_text()

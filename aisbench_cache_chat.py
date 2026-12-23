@@ -30,9 +30,11 @@ class CacheUsageChat(VLLMCustomAPIChat):
 class StrictTokenChat(CacheUsageChat):
     """Fit live conversations and compare server IDs, isolated per AISBench task."""
 
-    def __init__(self, *, strict_lengths, **kwargs):
+    def __init__(self, *, strict_lengths, validate_tokens=False, validate_history=False, **kwargs):
         super().__init__(**kwargs)
         self.first, self.followup = strict_lengths
+        self.validate = validate_tokens
+        self.validate_history = validate_history
         self.tokenizer = AutoTokenizer.from_pretrained(self.path)
 
     async def get_request_body(self, input, max_out_len, output, **kwargs):
@@ -49,8 +51,12 @@ class StrictTokenChat(CacheUsageChat):
                 raise RuntimeError("Strict token check lost the preceding conversation turn")
             messages[:-2] = previous_messages
         target = prompt_target(output.turn_id, self.first, self.followup, max_out_len)
-        await asyncio.to_thread(fit_prompt, self.tokenizer, messages, target,
-                                body.get("chat_template_kwargs", {}))
+        template_kwargs = body.get("chat_template_kwargs", {})
+        await asyncio.to_thread(fit_prompt, self.tokenizer, messages, target, template_kwargs)
+        if self.validate:
+            output.validate_expected_prompt = await asyncio.to_thread(
+                render_prompt_ids, self.tokenizer, messages, template_kwargs)
+            output.validate_output_len = max_out_len
         body["return_token_ids"] = True
         return body
 
@@ -67,6 +73,16 @@ class StrictTokenChat(CacheUsageChat):
             del output.token_trace
         target = prompt_target(output.turn_id, self.first, self.followup, max_out_len)
         output.extra_perf_data["strict_tokens"] = trace.check(target, max_out_len, previous)
+        if self.validate:
+            expected = getattr(output, "validate_expected_prompt", None)
+            expected_len = getattr(output, "validate_output_len", None)
+            for attr in ("validate_expected_prompt", "validate_output_len"):
+                if hasattr(output, attr):
+                    delattr(output, attr)
+            if not isinstance(expected, list) or type(expected_len) is not int:
+                raise RuntimeError("Token validation did not capture the rendered prompt")
+            output.extra_perf_data["token_check"] = trace.check_tokens(
+                expected, expected_len, previous if self.validate_history else None)
         history_ids = trace.prompt + trace.generated if trace.prompt and trace.generated else []
         _history.set((output.uuid, output.turn_id, output.input, history_ids))
         return result
