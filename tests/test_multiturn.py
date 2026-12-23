@@ -205,6 +205,38 @@ class MultiturnTests(unittest.TestCase):
                 self.assertIn("VLLMCustomAPIChat", (self.root / "models/mt_chat.py").read_text())
                 report.assert_not_called()
 
+    def test_validate_tokens_selects_checking_chat_without_changing_lengths(self):
+        multiturn.write_configs(self.root, self.path, "last",
+                                {"validate_tokens": True, "validate_history": False, "retry": 1})
+        model = (self.root / "models/mt_chat.py").read_text()
+        self.assertIn("ValidateTokenChat", model)
+        self.assertIn("'validate_history': False", model)
+
+    def test_validate_tokens_runs_checker_for_each_repeat(self):
+        args = wrapper.parse_arguments("--turns 2 --validate_tokens --no_prefix_metrics --repeat 2".split())
+        commands = []
+
+        def capture(command):
+            commands.append(command)
+            root = Path(command[command.index("--config-dir") + 1])
+            self.assertIn("ValidateTokenChat", (root / "models/mt_chat.py").read_text())
+            return f"folder{len(commands)}"
+
+        stats = {"infer_mode": "every", "sessions": 1, "turns": 2, "expected_requests": 2}
+        with patch.object(wrapper, "run_logged", side_effect=capture), \
+                patch.object(wrapper, "verify_token_data") as verify, \
+                patch.object(wrapper, "save_result"), \
+                patch.object(wrapper.os.path, "getsize", return_value=0):
+            wrapper.run_multiturn_phase(args, self.root, self.path, stats, 0)
+        self.assertEqual(len(commands), 2)
+        self.assertEqual(verify.call_count, 2)
+        self.assertEqual([c.args[0] for c in verify.call_args_list], [
+            Path("folder1/performances/vllm-multiturn-stream/mtbench_details.jsonl"),
+            Path("folder2/performances/vllm-multiturn-stream/mtbench_details.jsonl"),
+        ])
+        self.assertEqual([c.args[1:] for c in verify.call_args_list],
+                         [(stats, "every", 1500)] * 2)
+
     def test_last_turn_uses_full_template_once(self):
         multiturn.write_configs(self.root, self.path, "last", {})
         config = (self.root / "datasets/mt_dialogues.py").read_text()

@@ -10,7 +10,7 @@ import unittest
 from unittest.mock import patch
 
 from aisbench_test import parse_arguments
-from strict_tokens import TokenTrace, fit_prompt, prompt_target, verify_run
+from strict_tokens import TokenTrace, fit_prompt, prompt_target, verify_run, verify_token_data
 
 
 class Tokenizer:
@@ -32,6 +32,7 @@ class Tokenizer:
 class StrictTokensTests(unittest.TestCase):
     def test_cli(self):
         self.assertFalse(parse_arguments(["--turns", "2"]).strict_token_length)
+        self.assertFalse(parse_arguments(["--turns", "2"]).validate_tokens)
         args = parse_arguments("--turns 3 --strict_token_length --input_len 4096 --output_len 4096".split())
         self.assertEqual(args.turn_input_len, 4096)
         self.assertEqual([prompt_target(i, args.input_len, args.turn_input_len, args.output_len)
@@ -40,6 +41,13 @@ class StrictTokensTests(unittest.TestCase):
                         "--turns 2 --length_min 1 --length_max 3"):
             with self.subTest(options=options), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
                 parse_arguments(["--strict_token_length", *options.split()])
+        for options in ("--dataset_type multiturn --validate_tokens --infer_mode last",
+                        "--dataset_type multiturn --validate_tokens --infer_mode every_with_gt"):
+            with self.subTest(options=options):
+                self.assertTrue(parse_arguments(options.split()).validate_tokens)
+        for options in ("--validate_tokens", "--turns 2 --validate_tokens --strict_token_length"):
+            with self.subTest(options=options), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                parse_arguments(options.split())
 
     def test_only_current_user_message_changes(self):
         tok = Tokenizer()
@@ -82,6 +90,92 @@ class StrictTokensTests(unittest.TestCase):
                 trace.observe({"prompt_token_ids": prompt, "choices": [{"token_ids": generated}],
                                "usage": {"prompt_tokens": count, "completion_tokens": 1}})
                 self.assertTrue(trace.check(1, 1, None)["errors"])
+
+    def test_check_tokens_reports_expected_vs_actual_and_history(self):
+        trace = TokenTrace()
+        trace.observe({"prompt_token_ids": [1, 2, 3],
+                       "choices": [{"token_ids": [4, 5]}],
+                       "usage": {"prompt_tokens": 3, "completion_tokens": 2}})
+        check = trace.check_tokens([1, 2, 3], 2, None)
+        self.assertEqual(check["errors"], [])
+        self.assertEqual((check["expected_prompt_tokens"], check["prompt_tokens"],
+                          check["prompt_token_ids"]), (3, 3, 3))
+        self.assertEqual((check["expected_completion_tokens"], check["completion_tokens"],
+                          check["generated_token_ids"]), (2, 2, 2))
+        self.assertIsNone(check["history_tokens"])
+        mismatch = trace.check_tokens([1, 9, 3], 2, None)
+        self.assertEqual(mismatch["errors"][0],
+                         "prompt token IDs differ from local render at token index 1 "
+                         "(zero-based; expected_len=3, actual_len=3, "
+                         "expected_id=9, actual_id=2)")
+        self.assertTrue(trace.check_tokens([1, 2, 3], 3, None)["errors"])
+        trace.prompt = None
+        self.assertTrue(trace.check_tokens([1, 2, 3], 2, [1, 2, 3])["errors"])
+
+        following = TokenTrace()
+        following.observe({"prompt_token_ids": [1, 2, 3, 4, 5, 6],
+                           "choices": [{"token_ids": [7]}],
+                           "usage": {"prompt_tokens": 6, "completion_tokens": 1}})
+        check = following.check_tokens([1, 2, 3, 4, 5, 6], 1, [1, 2, 3, 4, 5])
+        self.assertEqual((check["matched_tokens"], check["history_tokens"], check["errors"]),
+                         (5, 5, []))
+        following.prompt[3] = 0
+        check = following.check_tokens([1, 2, 3, 4, 5, 6], 1, [1, 2, 3, 4, 5])
+        self.assertEqual(check["matched_tokens"], 3)
+        self.assertIn("index 3", check["errors"][0])
+
+    def test_verify_token_data_by_turn_and_infer_mode(self):
+        stats = {"expected_requests": 2, "sessions": 1}
+
+        def row(uid, turn, prompt, completion, history, matched, success=True, errors=None):
+            return dict(uuid=uid, turn_id=turn, success=success, extra_perf_data={
+                "token_check": dict(expected_prompt_tokens=prompt, prompt_tokens=prompt,
+                                    prompt_token_ids=prompt, expected_completion_tokens=2,
+                                    completion_tokens=completion, generated_token_ids=completion,
+                                    history_tokens=history, matched_tokens=matched,
+                                    errors=[] if errors is None else errors)})
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "details.jsonl"
+
+            def check(rows, mode="every", expected_requests=2, sessions=1):
+                path.write_text("".join(json.dumps(r) + "\n" for r in rows))
+                verify_token_data(path, dict(expected_requests=expected_requests, sessions=sessions),
+                                  mode, 2)
+
+            good = [row("a", 0, 8, 2, None, None), row("a", 1, 14, 2, 10, 10)]
+            with self.assertLogs(level="INFO") as logs:
+                check(good[::-1])
+            self.assertIn("Token check PASS turn=1 requests=1 failed=0/1 "
+                          "input expected=8 actual_usage=8 prompt_ids=8", logs.output[0])
+            self.assertIn("input expected=14 actual_usage=14 prompt_ids=14", logs.output[1])
+            self.assertIn("history matched=10/10", logs.output[1])
+            check([row("a", 0, 8, 2, None, None)], mode="last", expected_requests=1, sessions=1)
+            cases = [
+                ([row("a", 0, 8, 1, None, None), row("a", 1, 14, 2, 10, 10)], ("FAIL", "FAIL")),
+                ([row("a", 0, 8, 2, None, None), row("a", 1, 14, 2, 10, 8)], ("PASS", "FAIL")),
+                ([row("a", 0, 8, 2, None, None, success=False),
+                  row("a", 1, 14, 2, 10, 10)], ("FAIL", "PASS")),
+                ([row("a", 0, 8, 2, None, None), row("a", 1, 14, 2, None, None)], ("PASS", "FAIL")),
+            ]
+            for bad, statuses in cases:
+                with self.subTest(bad=bad), self.assertLogs(level="INFO") as logs:
+                    check(bad)
+                output = "\n".join(logs.output)
+                self.assertIn("Token check FAILED", output)
+                self.assertIn(f"Token check {statuses[0]} turn=1", output)
+                self.assertIn(f"Token check {statuses[1]} turn=2", output)
+                self.assertIn("failed=1/1", output)
+                self.assertIn("不影响测试结果", logs.output[-1])
+            with self.assertLogs(level="WARNING") as logs:
+                check([row("a", 0, 8, 2, None, None)])
+            self.assertIn("会话或轮次不完整", logs.output[0])
+            with self.assertLogs(level="WARNING"):
+                check([row("a", 0, 8, 2, 0, 0)], mode="last", expected_requests=1, sessions=1)
+            with self.assertLogs(level="WARNING"):
+                check([row("a", 0, 8, 2, None, None)], expected_requests=2)
+            missing = Path(tmp) / "missing.jsonl"
+            verify_token_data(missing, stats, "every", 2)
 
     def test_missing_duplicate_or_mismatched_details_fail_run(self):
         stats = {"expected_requests": 2, "sessions": 1}
@@ -145,6 +239,51 @@ class ChatAdapterTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(chat, "text_infer", side_effect=respond), \
                 patch("aisbench_cache_chat.asyncio.to_thread", render_inline):
             await asyncio.gather(conversation("a"), conversation("b"))
+
+    async def test_validate_chat_records_expected_tokens_and_history(self):
+        from ais_bench.benchmark.models.output import RequestOutput
+        from aisbench_cache_chat import ValidateTokenChat
+
+        tok = Tokenizer()
+        with patch("aisbench_cache_chat.AutoTokenizer.from_pretrained", return_value=tok):
+            chat = ValidateTokenChat(validate_tokens=True, validate_history=True, path="mock",
+                                     model="mock", generation_kwargs={}, retry=1)
+        sent = []
+
+        async def respond(body, output):
+            self.assertTrue(body["return_token_ids"])
+            ids = tok.apply_chat_template(body["messages"], True, True)["input_ids"]
+            sent.append(ids)
+            await chat.parse_text_response({
+                "prompt_token_ids": ids,
+                "choices": [{"message": {"content": "ok"}, "token_ids": [111, 107]}],
+                "usage": {"prompt_tokens": len(ids), "completion_tokens": 2},
+            }, output)
+            output.success = True
+
+        async def render_inline(render, *args):
+            return render(*args)
+
+        history = [dict(role="HUMAN", prompt="a" * 8)]
+        with patch.object(chat, "text_infer", side_effect=respond), \
+                patch("aisbench_cache_chat.asyncio.to_thread", render_inline):
+            for turn in range(2):
+                output = RequestOutput(True)
+                output.uuid, output.turn_id = "a", turn
+                await chat.generate(history, 2, output, session=object())
+                check = output.extra_perf_data["token_check"]
+                self.assertEqual(check["errors"], [])
+                self.assertEqual(check["expected_prompt_tokens"], len(sent[-1]))
+                self.assertEqual(check["prompt_tokens"], len(sent[-1]))
+                self.assertEqual(check["prompt_token_ids"], len(sent[-1]))
+                self.assertEqual(check["generated_token_ids"], 2)
+                if turn:
+                    self.assertEqual(check["matched_tokens"], len(sent[0]) + 2)
+                    self.assertEqual(check["history_tokens"], len(sent[0]) + 2)
+                else:
+                    self.assertIsNone(check["history_tokens"])
+                history.extend([dict(role="BOT", prompt=output.content),
+                                dict(role="HUMAN", prompt="b" * 4)])
 
 
 if __name__ == "__main__":

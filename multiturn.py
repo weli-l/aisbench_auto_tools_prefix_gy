@@ -112,6 +112,8 @@ def write_configs(root, dataset, mode, model, *, collect_usage=False):
     (root / "datasets").mkdir(exist_ok=True)
     if "strict_lengths" in model:
         module, chat = "aisbench_cache_chat", "StrictTokenChat"
+    elif model.get("validate_tokens"):
+        module, chat = "aisbench_cache_chat", "ValidateTokenChat"
     elif collect_usage:
         module, chat = "aisbench_cache_chat", "CacheUsageChat"
     else:

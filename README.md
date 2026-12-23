@@ -87,6 +87,7 @@ POD_INFO = []
 | --turns | int | 生成的每个会话轮数，至少 2。指定后开启多轮，multiturn 默认 3 轮 |
 | --turn_input_len | int | 多轮中第二轮起每轮新增用户正文的目标 token 数，默认等于 input_len |
 | --strict_token_length | bool | 多轮 every 模式按完整 prompt 控制长度，并核验服务端 token 数和逐轮历史 ID。默认关闭 |
+| --validate_tokens | bool | 校验多轮每轮输入、输出的预期与实际 token 及历史 ID，支持任意 infer_mode。默认关闭 |
 | --infer_mode | str | 多轮推理模式，支持 every（默认）、every_with_gt 和 last |
 | --prefix_num | int | 前缀个数，默认值1 |
 | --repeat_rate| str | 数据集前缀重复率，默认值0.5，支持格式：百分比如 "50%" 或小数如 "0.5" |
@@ -174,6 +175,25 @@ python3 aisbench_test.py --dataset_type multiturn --data_num 1 --turns 3 \
 严格模式支持 stream 和 text，仅用于固定长度的 `every` 正式测试，不校验预热。禁止与 `--length_*` 混用。
 回放 `--dataset` 时也会调整当前问题，可显式指定两种输入长度，源文件保持不变。
 严格模式每个请求只尝试一次，避免混合重试前后的流式 ID。逐轮分词与额外的 ID 传输会增加开销，比较性能时请保持此开关一致。
+
+#### 校验每轮 token 的预期与实际
+
+不改变发送的数据，只核验服务端实际收到的输入、输出与本地预期是否一致：
+
+```bash
+python3 aisbench_test.py --dataset_type multiturn --data_num 2 --turns 3 \
+    --input_len 2048 --turn_input_len 128 --output_len 64 --concurrency 2 \
+    --validate_tokens
+```
+
+- 每轮输入预期：用 `MODEL_PATH` 的 tokenizer 和聊天模板渲染本轮实际发送的完整消息（含历史），与 `usage.prompt_tokens` 及 `prompt_token_ids` 内容和数量逐项对比。
+- 每轮输出预期：`--output_len`。实际取 `usage.completion_tokens` 和 `choices[0].token_ids` 数量。
+- `every` 模式还核对当前轮输入前缀是否以「上一轮服务端输入 ID + 上一轮生成 ID」开头，报告 `matched/expected` 历史匹配数、首个差异位置（从 0 开始）、位于上一轮输入还是生成回答的偏移量，以及期望/实际 token ID。
+- 支持 `every`、`every_with_gt` 和 `last`。服务及代理需支持 `return_token_ids` 并透传 `usage`、`prompt_token_ids` 和 `choices[0].token_ids`。
+- 缺少原始 ID、usage 与 ID 数量不符、本地渲染与服务端输入不一致、历史前缀不一致或请求缺失时，只输出日志信息，不影响测试结果和结果 CSV；校验模式每个请求只尝试一次。
+- 控制台和日志搜索 `Token check PASS/FAIL`，按轮展示状态、失败数、输入/输出预期与实际 token 数及 token ID 数、历史 `matched/expected`；不一致时逐条输出 `Token check FAILED`，包含每项预期/实际值、历史期望/记录/匹配值及具体问题列表；逐请求结果见 `mtbench_details.jsonl` 中的 `extra_perf_data.token_check`。
+- 文本回填历史后，聊天模板边界处分词可能变化，导致历史前缀检查报告不匹配；该检查仅用于调试观察，不会让测试失败。
+- 与 `--strict_token_length` 互斥；后者会额外强制每轮完整输入达到固定目标长度。
 
 **回放已有会话。** 将下例保存为 `dialogues.jsonl`，每行一个会话。各会话轮数可以不同。
 
